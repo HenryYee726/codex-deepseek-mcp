@@ -56,7 +56,7 @@ flowchart LR
 - **数据发送**　远程工具默认配置为请求审批。只向工具提供获准外发的材料。服务端不会自动上传工作区。文件工具仅接受 `deepseek-mcp\inbox` 内的文件名，文本工具会发送传给它的文字。敏感信息检测只能辅助筛查。
 - **本机存储**　密钥由 Windows 当前用户的 DPAPI 加密。同一用户下运行的程序仍可能解密。备份位于 Codex 主目录的 `backups\deepseek-mcp`，请按私密配置妥善保管。
 - **用量**　本机每天最多尝试 60 次推理请求。按本地日期统计，失败和批量调用也可能占用次数。金额以 [DeepSeek 账单及价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 为准。
-- **自动选择**　安装不会修改 `AGENTS.md`。如希望按任务类型引导工具选择，例如由 GPT 负责界面、由 DeepSeek 复核算法，可自行选取[模板](examples/AGENTS.optional.md)里的规则。
+- **自动选择**　工具描述会引导 Codex 主动选择 DeepSeek，可能增加付费请求。安装不会修改 `AGENTS.md`。如希望明确分工，可把[协作规则](examples/AGENTS.optional.md)合并到已有指令中，详见[分工示例和停用方式](docs/usage.md#按任务类型分工)。
 
 ## 从源码安装
 

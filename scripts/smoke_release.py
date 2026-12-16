@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 NAME = f"codex-deepseek-mcp-{VERSION}-windows"
 
 # This child is launched with -I -S. Dependencies must load from the verified ZIP.
@@ -105,8 +105,23 @@ def check(archive):
         ]
         stream = b"".join((json.dumps(x) + "\n").encode() for x in messages)
         results = [json.loads(v)["result"] for v in run([str(svc)], stream).splitlines()]
-        assert len(results[1]["tools"]) == 5
-        assert not json.loads(results[2]["content"][0]["text"])["key_configured"]
+        assert results[0]["serverInfo"]["version"] == VERSION
+        instructions = results[0]["instructions"].lower()
+        assert all(term in instructions for term in ("by default", "paid", "approvals"))
+        catalog = results[1]["tools"]
+        tools = {tool["name"]: tool["description"] for tool in catalog}
+        assert len(catalog) == len(tools) == 5
+        template = (base / NAME / "examples/AGENTS.optional.md").read_text(encoding="utf-8")
+        assert set(tools) == {"deepseek_" + k for k in ("ask", "review", "batch", "read", "status")}
+        assert all(name in template for name in tools)
+        for key in ("ask", "review"):
+            assert tools["deepseek_" + key].endswith("远程计费。")
+        assert tools["deepseek_batch"].endswith("每项一次付费请求。")
+        assert tools["deepseek_read"].endswith("每份一次付费请求。")
+        assert "免费，不联网，不验证密钥有效性" in tools["deepseek_status"]
+        status = json.loads(results[2]["content"][0]["text"])
+        assert not status["key_configured"] and status["daily_limit"] == 60
+        assert status["attempts_today"] == 0
         run(["-c", CHECK])
         assert config.read_bytes() == original
         assert not (home / "AGENTS.md").exists()
