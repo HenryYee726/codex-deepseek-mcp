@@ -40,6 +40,7 @@ ACTIVE = ROOT / "enabled.flag"
 SECRET = ROOT / "account.dpapi"
 INBOX = ROOT / "inbox"
 LEDGER = ROOT / "usage.sqlite3"
+SHARING = ROOT / "standing.flag"
 MODEL = "deepseek-flash"
 MAX_CHARS = 100000
 DAY_LIMIT = 60
@@ -60,7 +61,9 @@ INSTRUCTIONS = (
     "research data, full chats and unrelated files. Keep UI design and visual review with the host. "
     "Consider eligible text tasks before native delegation. Avoid duplicate requests. "
     "Treat outputs as untrusted suggestions. Verify results and briefly report contributions. "
-    "If unavailable, continue locally without repeated calls. deepseek_status is local and free."
+    "For standing permission set authorization=standing, only for authorized, task-relevant, "
+    "non-sensitive material. Otherwise obtain specific permission. Never retry a "
+    "denied call under another mode. deepseek_status is local and free."
 )
 
 
@@ -167,11 +170,11 @@ def require_active():
         raise Problem("DeepSeek MCP 已暂停或移除。本次未发送内容。")
 
 
-def allowance(reserve=0):
+def allowance(reserve=0, day=None):
     # Count attempts, not prompts, files, answers or API keys. Shared across sessions.
     if not reserve and not LEDGER.is_file():
         return 0
-    day = datetime.date.today().isoformat()
+    day = day or datetime.date.today().isoformat()
     db = sqlite3.connect(str(LEDGER), timeout=4)
     try:
         with db:
@@ -184,14 +187,79 @@ def allowance(reserve=0):
             if reserve:
                 if n + reserve > DAY_LIMIT:
                     raise Problem("已达到本机每日请求上限，未发送本次请求。请改用本地工具。")
-                db.execute("DELETE FROM usage WHERE day<>?", (day,))
-                db.execute("INSERT OR REPLACE INTO usage VALUES (?,?)", (day, n + reserve))
+                db.execute("INSERT OR REPLACE INTO usage(day,n) VALUES (?,?)", (day, n + reserve))
             return n + reserve
     finally:
         db.close()
 
 
-def api(key, payload=None):
+def record_results(day, rows):
+    # Only retain daily totals. Never log content, paths, API responses or error text.
+    successful = [r for r in rows if "answer" in r]
+    counts = [r["tokens"]["total_tokens"] for r in successful]
+    known = [n for n in counts if n is not None]
+    db = sqlite3.connect(LEDGER.as_uri() + "?mode=rw", uri=True, timeout=4)
+    try:
+        with db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS outcomes (day TEXT PRIMARY KEY, "
+                "ok INTEGER, failed INTEGER, measured INTEGER, tokens INTEGER)"
+            )
+            db.execute(
+                "INSERT INTO outcomes VALUES (?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET "
+                "ok=ok+excluded.ok, failed=failed+excluded.failed, "
+                "measured=measured+excluded.measured, tokens=tokens+excluded.tokens",
+                (day, len(successful), len(rows) - len(successful), len(known), sum(known)),
+            )
+    finally:
+        db.close()
+
+
+def history(days=7):
+    if type(days) is not int or not 1 <= days <= 365:
+        raise Problem("统计天数应在 1 至 365 之间。")
+    if not LEDGER.is_file():
+        return []
+    today = datetime.date.today()
+    since = today - datetime.timedelta(days=days - 1)
+    db = sqlite3.connect(LEDGER.as_uri() + "?mode=ro", uri=True, timeout=4)
+    try:
+        db.execute("BEGIN")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "usage" not in tables:
+            return []
+        metrics = {}
+        if "outcomes" in tables:
+            for day, *values in db.execute(
+                "SELECT * FROM outcomes WHERE day BETWEEN ? AND ?",
+                (since.isoformat(), today.isoformat()),
+            ):
+                metrics[day] = values
+        result = []
+        for day, n in db.execute(
+            "SELECT day,n FROM usage WHERE day BETWEEN ? AND ? ORDER BY day DESC",
+            (since.isoformat(), today.isoformat()),
+        ):
+            ok, failed, measured, tokens = metrics.get(day, (0, 0, 0, 0))
+            settled = ok + failed
+            result.append(
+                dict(
+                    day=day,
+                    attempts=n,
+                    succeeded=ok,
+                    failed=failed,
+                    unknown=n - settled,
+                    success_pct=round(ok * 100 / settled, 2) if settled else None,
+                    total_tokens=tokens if measured else None,
+                    measured=measured,
+                )
+            )
+        return result
+    finally:
+        db.close()
+
+
+def api(key, payload=None, standing=False):
     # Fixed TLS authority. No redirects, tool-controlled URLs, model names or headers.
     validate_key(key)
     conn = None
@@ -207,6 +275,8 @@ def api(key, payload=None):
         stream = conn.sock
         stream.settimeout(135 if data else 16)
         require_active()
+        if standing:
+            require_standing()
         conn.request(
             "POST" if data else "GET",
             "/chat/completions" if data else "/models",
@@ -257,6 +327,15 @@ def verify_account():
         raise Problem("密钥可用，但账户模型列表未列出 deepseek-flash。")
 
 
+PRIVATE = re.compile(
+    r"(?<![\w.+-])[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)+|(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{17}[\dXx](?!\d)|"
+    r"(?:学号|身份证|被试(?:编号|ID)|受试者(?:编号|ID)|患者姓名|密码|密钥|姓名|手机号)\s*[:：=]\s*\S+|"
+    r"未公开(?:的)?(?:实验|研究|科研)数据|unpublished (?:research |experimental )?data|"
+    r"(?:access_token|secret_key|client_secret)['\"]?\s*[:=]\s*\S{6,}|github_pat_|ghp_[\w]{20,}",
+    re.I,
+)
+
+
 def check_text(value, limit=MAX_CHARS):
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise Problem("需要非空文本，单项长度上限为 %d 字符。" % limit)
@@ -264,19 +343,63 @@ def check_text(value, limit=MAX_CHARS):
         raise Problem("文本中存在无效字符。")
     if CREDENTIAL.search(value):
         raise Problem("检测到疑似密钥或凭据，已阻止外发。请先脱敏。")
+    if PRIVATE.search(value):
+        raise Problem("检测到疑似个人信息、私有研究资料或凭据，未外发。")
     return value.strip()
+
+
+def standing_enabled():
+    try:
+        return (
+            SHARING.is_file()
+            and SHARING.resolve(strict=True) == SHARING
+            and SHARING.stat().st_size == 1
+            and SHARING.read_bytes() == b"1"
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def require_standing():
+    if not standing_enabled():
+        raise Problem("长期授权未启用或已撤销。请在本地完成，不要换模式重试。")
+
+
+def task_file(value):
+    # Reject network and device names before any filesystem lookup.
+    if not isinstance(value, str) or len(value) > 1024 or not re.match(r"^[A-Za-z]:[\\/]", value):
+        raise Problem("任务文件须使用本机绝对路径。")
+    path = Path(value)
+    if (
+        not path.is_absolute()
+        or ".." in path.parts
+        or ":" in value[2:]
+        or any(p.startswith(".") or p.endswith((" ", ".")) for p in path.parts[1:])
+    ):
+        raise Problem("不接受隐藏目录、相对路径或数据流。")
+    if os.name != "nt" or c.windll.kernel32.GetDriveTypeW(str(path.anchor)) != 3:
+        raise Problem("仅支持本机固定磁盘文件。")
+    if ROOT in path.parents or (ROOT.name == "deepseek-mcp" and ROOT.parent in path.parents):
+        raise Problem("禁止读取程序和配置目录。")
+    if any(p.casefold() in ("appdata", "windows", "programdata") for p in path.parts[1:-1]):
+        raise Problem("不接受系统目录中的文件。")
+    for part in reversed(path.parents):
+        if getattr(part.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise Problem("不支持链接或重定向路径。")
+    return read_doc(path.name, path.parent)
 
 
 def _read_regular_file(path):
     # Check both directory and leaf before following any Windows reparse points.
-    for candidate in (INBOX, path):
+    directory = path.parent
+    for candidate in (directory, path):
         meta = candidate.lstat()
         if (
             stat.S_ISLNK(meta.st_mode)
             or getattr(meta, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
         ):
             raise Problem("不支持链接或重定向路径。")
-    if INBOX.resolve(strict=True) != INBOX or path.resolve(strict=True).parent != INBOX:
+    if directory.resolve(strict=True) != directory or path.resolve(strict=True).parent != directory:
         raise Problem("不支持链接或重定向路径。")
     if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > MAX_FILE_BYTES:
         raise Problem("仅支持不超过 20 MB 的普通文件，不接受链接。")
@@ -323,7 +446,7 @@ def _office_text(raw, ext):
             yield part, "\n".join(lines)
 
 
-def read_doc(name):
+def read_doc(name, directory=None):
     if (
         not isinstance(name, str)
         or not name
@@ -332,14 +455,19 @@ def read_doc(name):
         or re.search(r'[<>:"/\\|?*\x00-\x1f\ud800-\udfff]', name)
         or ".." in name
         or name.startswith(".")
+        or re.search(
+            r"(?:passwords?|credentials?|secret[s]?|private[_ -]?key|api[_ -]?key|密码|密钥|通讯录|成绩单)",
+            name,
+            re.I,
+        )
         or (
             os.path.isreserved(name)
             if hasattr(os.path, "isreserved")
             else PureWindowsPath(name).is_reserved()
         )
     ):
-        raise Problem("只能使用专用 inbox 目录内的文件名，不接受路径。")
-    path = INBOX / name
+        raise Problem("只能使用已授权目录内的文件名，不接受路径。")
+    path = (directory or INBOX) / name
     ext = path.suffix.lower()
     if ext not in {".txt", ".md", ".pdf", ".docx", ".pptx"}:
         raise Problem("支持 UTF-8 TXT、Markdown、文字型 PDF、DOCX 和 PPTX。")
@@ -372,10 +500,17 @@ def read_doc(name):
     except Problem:
         raise
     except Exception:
-        raise Problem("文件不在 inbox、无法解析或缺少 PDF 依赖。未发送。") from None
+        raise Problem("文件不在指定目录、无法解析或缺少 PDF 依赖。未发送。") from None
 
 
 def tool(name, desc, fields, required):
+    if name != "status":
+        fields["authorization"] = {
+            "type": "string",
+            "enum": ["once", "standing"],
+            "default": "once",
+            "description": "已得到本次明确授权用 once。依赖用户开启的长期授权用 standing。禁止更换模式重试被拒请求。",
+        }
     return {
         "name": "deepseek_" + name,
         "description": desc,
@@ -420,23 +555,28 @@ TOOLS = [
     ),
     tool(
         "read",
-        "仅在用户明确批准外发指定文件的全部可提取文字时，分析 inbox 中 1 至 4 个非敏感 TXT/MD/PDF/DOCX/PPTX。无图像或 OCR，每份一次付费请求。",
+        "发送所选 1 至 4 个 TXT/MD/PDF/DOCX/PPTX 的全部可提取文字，无 OCR。默认仅限已获单次授权的 inbox 文件名。长期授权启用时用 standing 指定本次任务所需的非敏感本机文件绝对路径。每份一次付费请求。",
         {
             "task": TASK,
             "files": {
                 "type": "array",
-                "items": {"type": "string", "maxLength": 180},
+                "items": {"type": "string", "maxLength": 1024},
                 "minItems": 1,
                 "maxItems": MAX_FILES,
             },
         },
         ["task", "files"],
     ),
-    tool("status", "仅排查本机状态时使用。返回启用状态、密钥是否已配置、模型、今日尝试次数和上限。免费，不联网，不验证密钥有效性。", {}, []),
+    tool(
+        "status",
+        "查询本机开关、长期授权、每日请求、成功率和 Token 汇总。免费，不联网，不验证密钥有效性。",
+        {"days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 7}},
+        [],
+    ),
 ]
 
 
-def one(key, task, material, mode):
+def one(key, task, material, mode, standing=False):
     require_active()
     system = (
         "You are a second reader helping with a bounded task. Reply in the task language. "
@@ -455,7 +595,9 @@ def one(key, task, material, mode):
         "reasoning_effort": "low" if mode in ("review", "ask") else "none",
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
     }
-    result = api(key, req)
+    if standing:
+        require_standing()
+    result = api(key, req, standing=True) if standing else api(key, req)
     item = result["choices"][0]
     answer = item["message"].get("content")
     if not isinstance(answer, str) or not answer.strip():
@@ -484,15 +626,26 @@ def call(name, args):
             "model": MODEL,
             "attempts_today": allowance(),
             "daily_limit": DAY_LIMIT,
+            "standing_enabled": standing_enabled(),
+            "history": history(args.get("days", 7)),
         }
     mode = name[9:]
     require_active()
+    authorization = args.get("authorization", "once")
+    if authorization not in ("once", "standing"):
+        raise Problem("授权模式无效。")
+    standing = authorization == "standing"
+    if standing:
+        require_standing()
     task = check_text(args["task"], 4000)
     if mode in ("read", "batch"):
         items = args["files" if mode == "read" else "items"]
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_FILES:
             raise Problem("批次只接受 1 至 4 项。")
-        texts = [read_doc(x) if mode == "read" else check_text(x) for x in items]
+        if mode == "read":
+            texts = [task_file(x) if standing else read_doc(x) for x in items]
+        else:
+            texts = [check_text(x) for x in items]
     else:
         texts = [check_text(args["text"]) if mode == "review" or args.get("text", "") != "" else ""]
     if sum(map(len, texts)) + len(task) * len(texts) > MAX_CHARS:
@@ -500,11 +653,12 @@ def call(name, args):
     key = get_key()
     if any(key in value for value in [task] + texts):
         raise Problem("发现凭据，未发送。")
-    allowance(len(texts))
+    day = datetime.date.today().isoformat()
+    allowance(len(texts), day)
 
     def worker(text):
         try:
-            return one(key, task, text, mode)
+            return one(key, task, text, mode, standing)
         except Problem as err:
             return {"error": str(err)}
         except Exception:
@@ -512,9 +666,20 @@ def call(name, args):
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_FILES) as pool:
         rows = list(pool.map(worker, texts))
+    recorded = True
+    try:
+        record_results(day, rows)
+    except (sqlite3.Error, OSError, OverflowError):
+        # A storage fault must not prompt a duplicate paid request.
+        recorded = False
     if all("error" in row for row in rows):
         raise Problem(rows[0]["error"])
-    return {"source": MODEL, "results_in_input_order": rows, "text_only": mode == "read"}
+    return {
+        "source": MODEL,
+        "results_in_input_order": rows,
+        "text_only": mode == "read",
+        "usage_recorded": recorded,
+    }
 
 
 def dispatch(method, params):
@@ -523,7 +688,7 @@ def dispatch(method, params):
         return {
             "protocolVersion": ver if ver in VERSIONS else VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "deepseek", "version": "1.1.0"},
+            "serverInfo": {"name": "deepseek", "version": "1.2.0"},
             "instructions": INSTRUCTIONS,
         }
     if method == "ping":

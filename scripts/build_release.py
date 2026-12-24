@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SLUG = "codex-deepseek-mcp"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 FILES = (
     "LICENSE",
     "README.md",

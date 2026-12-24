@@ -9,6 +9,7 @@
 config*.toml
 installed.json
 enabled.flag
+standing.flag
 AGENTS.md
 AGENTS.override.md
 .codex/

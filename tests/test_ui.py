@@ -68,6 +68,23 @@ class PanelTests(unittest.TestCase):
                 self.assertFalse(manager.ds.active())
                 buttons["启用"].invoke()
                 self.assertTrue(manager.ds.active())
+                buttons["开启长期授权"].invoke()
+                self.assertFalse(manager.ds.standing_enabled())
+                manager.messagebox.askyesno.return_value = True
+                buttons["开启长期授权"].invoke()
+                self.assertTrue(manager.ds.standing_enabled())
+                self.assertEqual(buttons["开启长期授权"].cget("text"), "撤销长期授权")
+                buttons["开启长期授权"].invoke()
+                self.assertFalse(manager.ds.standing_enabled())
+                with patch.object(tk.Toplevel, "deiconify", return_value=None):
+                    buttons["近 30 天用量"].invoke()
+                    win = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+                    win.withdraw()
+                    win.update_idletasks()
+                    self.assertGreater(win.winfo_reqwidth(), 500)
+                    win.destroy()
+                manager.messagebox.askyesno.reset_mock()
+                manager.messagebox.askyesno.return_value = False
                 buttons["卸载"].invoke()
                 manager.messagebox.askyesno.assert_called_once()
                 self.assertTrue(manager.ds.active())

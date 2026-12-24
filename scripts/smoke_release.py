@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 NAME = f"codex-deepseek-mcp-{VERSION}-windows"
 
 # This child is launched with -I -S. Dependencies must load from the verified ZIP.
@@ -122,6 +122,10 @@ def check(archive):
         status = json.loads(results[2]["content"][0]["text"])
         assert not status["key_configured"] and status["daily_limit"] == 60
         assert status["attempts_today"] == 0
+        assert status["standing_enabled"] is False and status["history"] == []
+        for tool in catalog:
+            if tool["name"] != "deepseek_status":
+                assert tool["inputSchema"]["properties"]["authorization"]["default"] == "once"
         run(["-c", CHECK])
         assert config.read_bytes() == original
         assert not (home / "AGENTS.md").exists()

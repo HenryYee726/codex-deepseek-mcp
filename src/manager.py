@@ -188,6 +188,7 @@ def change(action):
         # No recursive deletion. Keep all input documents, backups and foreign files.
         for p in (
             ds.SECRET,
+            ds.SHARING,
             ds.LEDGER,
             HERE / "usage.sqlite3-journal",
             HERE / "usage.sqlite3-wal",
@@ -322,6 +323,10 @@ def panel(root):
             ),
             fg="#07644c" if enabled else "#8c4a05",
         )
+        sharing.configure(
+            text="撤销长期授权" if ds.standing_enabled() else "开启长期授权",
+            fg="#962d28" if ds.standing_enabled() else blue,
+        )
 
     def save():
         value = box.get().strip()
@@ -381,6 +386,83 @@ def panel(root):
     ).pack(side="right")
     note.set("首次接入或切换状态后，请重启 Codex。密钥更新后无需重启。")
     label(body, "", 9, muted, textvariable=note, wraplength=460, height=3).pack(fill="x")
+
+    def toggle_sharing():
+        if ds.standing_enabled():
+            ds.SHARING.unlink(missing_ok=True)
+            note.set("已撤销长期授权。单次明确授权仍可使用。要阻止所有新请求，请点「暂停」。")
+        else:
+            if not messagebox.askyesno(
+                "开启长期授权",
+                "允许 Codex 自行选择任务所需的非敏感材料，交给 DeepSeek API 付费分析？\n\n"
+                "文件工具可读取本机不同目录中指定文档的全部可提取文字。请排除凭据、隐私和未公开科研数据。"
+                "不会自动扫描目录。保留 Codex 审批。可随时撤销。",
+                parent=root,
+                default="no",
+            ):
+                return
+            ds.atomic(ds.SHARING, b"1")
+            note.set("长期授权已启用。仅授权当前任务需要的非敏感内容，已发出的请求无法撤回。")
+        refresh()
+
+    def show_usage():
+        refresh()
+        rows = ds.history(30)
+        win = tk.Toplevel(root)
+        win.title("DeepSeek MCP  ·  近 30 天用量")
+        win.configure(bg=white)
+        from tkinter import ttk
+
+        label(win, "有请求的日期", 12, fg, True).pack(anchor="w", padx=18, pady=12)
+        table = ttk.Treeview(
+            win,
+            columns=("day", "n", "ok", "failed", "unknown", "pct", "tokens", "measured"),
+            show="headings",
+            height=min(12, max(3, len(rows))),
+        )
+        for col, title, width in zip(
+            table["columns"],
+            ("日期", "尝试", "成功", "失败", "未知", "成功率", "Tokens", "有用量"),
+            (110, 55, 55, 55, 55, 80, 95, 65),
+        ):
+            table.heading(col, text=title)
+            table.column(col, width=width, anchor="center")
+        for r in rows:
+            table.insert(
+                "",
+                "end",
+                values=(
+                    r["day"],
+                    r["attempts"],
+                    r["succeeded"],
+                    r["failed"],
+                    r["unknown"],
+                    "—" if r["success_pct"] is None else str(r["success_pct"]) + "%",
+                    "—" if r["total_tokens"] is None else f"{r['total_tokens']:,}",
+                    r["measured"],
+                ),
+            )
+        area = tk.Frame(win, bg=white)
+        area.pack(fill="both", expand=True, padx=18)
+        bar = ttk.Scrollbar(area, command=table.yview)
+        table.configure(yscrollcommand=bar.set)
+        table.pack(in_=area, side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        table.lift()
+        label(
+            win,
+            ("暂无请求记录。\n" if not rows else "")
+            + "成功率仅统计已知结果。未知包括旧版记录或未结算的请求。\nTokens 仅汇总返回用量的成功项。审批拦截不计入请求。",
+            9,
+            muted,
+        ).pack(anchor="w", padx=18, pady=12)
+        win.bind("<Escape>", lambda _: win.destroy())
+
+    privacy = tk.Frame(body, bg=body.cget("bg"))
+    privacy.pack(fill="x", pady=(0, 5))
+    sharing = button(privacy, "长期授权", guard(toggle_sharing))
+    sharing.pack(side="left", padx=(0, 8))
+    button(privacy, "近 30 天用量", guard(show_usage)).pack(side="left")
     folders = tk.Frame(body, bg=body.cget("bg"))
     folders.pack(fill="x", pady=(3, 7))
     button(folders, "打开资料目录", guard(lambda: os.startfile(str(ds.INBOX)))).pack(
@@ -391,7 +473,7 @@ def panel(root):
     ).pack(side="left")
     label(
         body,
-        "只有调用远程工具时才会发送所选内容。请勿放入未脱敏的私人材料。\n文件工具只读取资料目录内指定文件的文字，图片和扫描件请另行处理。",
+        "单次授权仅支持资料目录。长期授权可按任务选取本机文档。\n文件分析会发送所选文档的全部可提取文字。请排除敏感内容。",
         9,
         muted,
     ).pack(fill="x", pady=(2, 2))

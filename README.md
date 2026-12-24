@@ -11,11 +11,13 @@ Windows 10/11 · Python 3.10+ · 本地 stdio · 中文控制台
 ## 快速安装
 
 1. 在 Windows 上启动过一次 Codex，确认已有 `%USERPROFILE%\.codex\config.toml`。如果设置了 `CODEX_HOME`，使用该目录。准备带 Tcl/Tk 的 [Python 3.10 或更新版本](https://www.python.org/downloads/windows/)，建议 3.11–3.13。
-2. 从 [Releases](https://github.com/HenryYee726/codex-deepseek-mcp/releases/latest) 下载名称以 `-windows.zip` 结尾的附件，完整解压到本地，双击 `Install.cmd`。此压缩包已包含校验过的 Python 依赖，安装过程无需联网。GitHub 自动生成的 Source code 压缩包需按下文源码方式安装。
+2. 从 [Releases](https://github.com/HenryYee726/codex-deepseek-mcp/releases/latest) 下载以 `-windows.zip` 结尾的附件，完整解压到本地，双击 `Install.cmd`。此压缩包已包含校验过的 Python 依赖，安装过程无需联网。GitHub 自动生成的 Source code 压缩包需按下文源码方式安装。
 3. 在弹出的控制台输入密钥，点击「保存密钥」和「验证连接」。验证只查询可用模型列表。**不要在聊天中输入密钥。**
 4. 重启 Codex 并新开对话，输入 `/mcp` 查看 `deepseek`。可先试下面的本地状态查询。
 
 > 只调用 deepseek_status 检查服务状态，告诉我今天还可以尝试多少次请求。
+
+**v1.2.0 新增长期授权和每日用量统计。** 新安装默认关闭长期授权。可在 `Manage.cmd` 查看近 30 天用量、开启或撤销授权。开启后，Codex 可按任务选择不同目录中的本机文档，文件分析会发送整份文档可提取的全部文字。请先了解[授权范围与用量](docs/usage.md#长期授权与用量)。已有安装请先阅读[升级说明](docs/usage.md#从旧版升级)。
 
 接下来尝试一次独立复核。先查看 Codex 提示的外发内容，再决定是否批准。
 
@@ -38,8 +40,8 @@ flowchart LR
 | `deepseek_ask` | 独立求解、解释、摘要或改写 | 1 次 |
 | `deepseek_review` | 复核现有推导、代码和边界条件 | 1 次 |
 | `deepseek_batch` | 对一批独立文本并行执行相同任务 | 每项 1 次，最多 4 项 |
-| `deepseek_read` | 从专用资料目录提取 TXT、MD、PDF、DOCX、PPTX 文字并分析 | 每份 1 次，最多 4 份 |
-| `deepseek_status` | 检查开关、密钥是否已保存、当日请求计数 | 0 次 |
+| `deepseek_read` | 从单次授权的资料目录或长期授权的任务文件提取 TXT、MD、PDF、DOCX、PPTX 文字并分析 | 每份 1 次，最多 4 份 |
+| `deepseek_status` | 检查开关、长期授权、按日用量与成功率 | 0 次 |
 
 调用模型名为 `deepseek-flash`，具体版本跟随 [DeepSeek 发布记录](https://api-docs.deepseek.com/zh-cn/updates/)。服务不授予 DeepSeek 终端、浏览器或写入本机文件的权限。文件工具不做 OCR，图片、扫描页和部分公式可能遗漏。
 
@@ -47,13 +49,13 @@ flowchart LR
 
 | 双击入口 | 作用 |
 | --- | --- |
-| `Manage.cmd` | 更换密钥，验证连接，查看备份或打开资料目录 |
+| `Manage.cmd` | 管理长期授权、用量、密钥、连接和备份 |
 | `Pause.cmd` | 阻止新请求，保留密钥。已发出的请求可能继续完成 |
 | `Enable.cmd` | 重新启用已安装的服务 |
 | `Uninstall.cmd` | 确认后移除服务配置、未改动的程序、加密密钥与计数，保留原始备份及资料 |
 
 - **配置保护**　安装前备份并校验 `config.toml`，只追加 `mcp_servers.deepseek`。已有同名服务时停止，避免覆盖。启用、暂停和卸载后请重启 Codex 刷新工具列表。
-- **数据发送**　远程工具默认配置为请求审批。只向工具提供获准外发的材料。服务端不会自动上传工作区。文件工具仅接受 `deepseek-mcp\inbox` 内的文件名，文本工具会发送传给它的文字。敏感信息检测只能辅助筛查。
+- **数据发送**　远程工具默认配置为请求审批。只向工具提供获准外发的材料。服务端不会自动上传工作区。默认关闭长期授权，单次文件分析仅接受 inbox 文件名。用户主动开启长期授权后，文件工具可按任务读取本机不同目录的指定文档并发送全部可提取文字。敏感信息检测只能辅助筛查。
 - **本机存储**　密钥由 Windows 当前用户的 DPAPI 加密。同一用户下运行的程序仍可能解密。备份位于 Codex 主目录的 `backups\deepseek-mcp`，请按私密配置妥善保管。
 - **用量**　本机每天最多尝试 60 次推理请求。按本地日期统计，失败和批量调用也可能占用次数。金额以 [DeepSeek 账单及价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 为准。
 - **自动选择**　工具描述会引导 Codex 主动选择 DeepSeek，可能增加付费请求。安装不会修改 `AGENTS.md`。如希望明确分工，可把[协作规则](examples/AGENTS.optional.md)合并到已有指令中，详见[分工示例和停用方式](docs/usage.md#按任务类型分工)。
