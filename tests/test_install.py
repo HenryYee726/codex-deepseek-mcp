@@ -251,10 +251,8 @@ class InstallerTests(unittest.TestCase):
         ):
             with self.assertRaises(server.Problem):
                 server.call(name, params)
-        self.assertEqual(server.allowance(), 7)
-        with self.assertRaises(server.Problem):
-            server.allowance(server.DAY_LIMIT - 6)
-        self.assertEqual(server.allowance(), 7)
+        self.assertEqual(server.attempt_count(), 7)
+        self.assertIsNone(server.call("deepseek_status", {})["daily_limit"])
         for path in self.home.rglob("*"):
             if path.is_file():
                 self.assertNotIn(value.encode(), path.read_bytes(), path.name)

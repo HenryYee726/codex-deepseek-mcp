@@ -43,7 +43,6 @@ LEDGER = ROOT / "usage.sqlite3"
 SHARING = ROOT / "standing.flag"
 MODEL = "deepseek-flash"
 MAX_CHARS = 100000
-DAY_LIMIT = 60
 MAX_FILES = 4
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_RPC_BYTES = 2 * 1024 * 1024
@@ -170,9 +169,9 @@ def require_active():
         raise Problem("DeepSeek MCP 已暂停或移除。本次未发送内容。")
 
 
-def allowance(reserve=0, day=None):
+def attempt_count(increment=0, day=None):
     # Count attempts, not prompts, files, answers or API keys. Shared across sessions.
-    if not reserve and not LEDGER.is_file():
+    if not increment and not LEDGER.is_file():
         return 0
     day = day or datetime.date.today().isoformat()
     db = sqlite3.connect(str(LEDGER), timeout=4)
@@ -184,11 +183,9 @@ def allowance(reserve=0, day=None):
             )
             row = db.execute("SELECT n FROM usage WHERE day=?", (day,)).fetchone()
             n = row[0] if row else 0
-            if reserve:
-                if n + reserve > DAY_LIMIT:
-                    raise Problem("已达到本机每日请求上限，未发送本次请求。请改用本地工具。")
-                db.execute("INSERT OR REPLACE INTO usage(day,n) VALUES (?,?)", (day, n + reserve))
-            return n + reserve
+            if increment:
+                db.execute("INSERT OR REPLACE INTO usage(day,n) VALUES (?,?)", (day, n + increment))
+            return n + increment
     finally:
         db.close()
 
@@ -624,8 +621,8 @@ def call(name, args):
             "enabled": active(),
             "key_configured": SECRET.is_file(),
             "model": MODEL,
-            "attempts_today": allowance(),
-            "daily_limit": DAY_LIMIT,
+            "attempts_today": attempt_count(),
+            "daily_limit": None,  # Retain the status key. No client-side daily cap.
             "standing_enabled": standing_enabled(),
             "history": history(args.get("days", 7)),
         }
@@ -654,7 +651,7 @@ def call(name, args):
     if any(key in value for value in [task] + texts):
         raise Problem("发现凭据，未发送。")
     day = datetime.date.today().isoformat()
-    allowance(len(texts), day)
+    attempt_count(len(texts), day)
 
     def worker(text):
         try:
@@ -688,7 +685,7 @@ def dispatch(method, params):
         return {
             "protocolVersion": ver if ver in VERSIONS else VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "deepseek", "version": "1.2.0"},
+            "serverInfo": {"name": "deepseek", "version": "1.2.1"},
             "instructions": INSTRUCTIONS,
         }
     if method == "ping":

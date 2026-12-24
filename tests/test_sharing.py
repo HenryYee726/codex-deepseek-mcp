@@ -58,7 +58,7 @@ class SharingTests(unittest.TestCase):
         with self.assertRaises(ds.Problem):
             ds.call("deepseek_ask", self.args)
         self.assertEqual(ds.api.call_count, 1)
-        self.assertEqual(ds.allowance(), 1)
+        self.assertEqual(ds.attempt_count(), 1)
 
     @unittest.skipUnless(os.name == "nt", "Windows local drive")
     def test_dynamic_file(self):
@@ -85,7 +85,7 @@ class SharingTests(unittest.TestCase):
             with self.assertRaises(ds.Problem):
                 ds.call("deepseek_read", dict(args, files=[str(self.file), p]))
         self.assertEqual(ds.api.call_count, 1)
-        self.assertEqual(ds.allowance(), 1)
+        self.assertEqual(ds.attempt_count(), 1)
 
     def test_no_external_data(self):
         ds = self.ds
@@ -122,27 +122,40 @@ class SharingTests(unittest.TestCase):
             ds.call("deepseek_ask", {"task": "bad"})
         self.assertEqual(ds.history()[0]["failed"], 2)
 
-    def test_concurrent_batches_and_limit(self):
+    def test_concurrent_batches_past_old_daily_limit(self):
         ds = self.ds
 
         def send(_):
             return ds.call("deepseek_batch", dict(task="test", items=["a", "b", "c", "d"]))
 
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            list(pool.map(send, range(15)))
-        with self.assertRaises(ds.Problem):
-            send(0)
+            list(pool.map(send, range(16)))
         row = ds.history()[0]
         self.assertEqual(
             (row["attempts"], row["succeeded"], row["unknown"], row["total_tokens"]),
-            (60, 60, 0, 300),
+            (64, 64, 0, 320),
         )
-        self.assertEqual(ds.api.call_count, 60)
+        self.assertEqual(ds.api.call_count, 64)
+
+    def test_continuing_at_legacy_limit_and_after_pause(self):
+        ds = self.ds
+        ds.attempt_count(60)
+        ds.SHARING.write_bytes(b"1")
+        ds.call("deepseek_ask", self.args)
+        status = ds.call("deepseek_status", {})
+        self.assertEqual(status["attempts_today"], 61)
+        self.assertIsNone(status["daily_limit"])
+        self.assertEqual(status["history"][0]["unknown"], 60)
+        ds.ACTIVE.unlink()
+        with self.assertRaises(ds.Problem):
+            ds.call("deepseek_ask", self.args)
+        self.assertEqual(ds.attempt_count(), 61)
+        self.assertEqual(ds.api.call_count, 1)
 
     def test_legacy_and_failed_save(self):
         ds = self.ds
         yesterday = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
-        ds.allowance(2, yesterday)
+        ds.attempt_count(2, yesterday)
         with patch.object(ds, "record_results", side_effect=sqlite3.OperationalError()):
             reply = ds.call("deepseek_ask", {"task": "test"})
         self.assertFalse(reply["usage_recorded"])

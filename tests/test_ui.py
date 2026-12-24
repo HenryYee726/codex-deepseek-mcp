@@ -56,6 +56,12 @@ class PanelTests(unittest.TestCase):
                 root.update_idletasks()
                 self.assertFalse(root.winfo_ismapped())
                 widgets = list(children(root))
+                self.assertTrue(
+                    any(
+                        isinstance(w, tk.Label) and "今日请求  0 次" in w.cget("text")
+                        for w in widgets
+                    )
+                )
                 buttons = {w.cget("text"): w for w in widgets if isinstance(w, tk.Button)}
                 entry = next(w for w in widgets if isinstance(w, tk.Entry))
                 self.assertTrue(entry.cget("show"))

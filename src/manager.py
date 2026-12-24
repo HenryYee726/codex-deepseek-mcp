@@ -315,11 +315,10 @@ def panel(root):
     def refresh():
         enabled = ds.active() and (owned(CONFIG.read_bytes()) or {}).get("enabled", False)
         status.configure(
-            text="{}    ·    {}    ·    今日请求  {} / {}".format(
+            text="{}    ·    {}    ·    今日请求  {} 次".format(
                 RUN if enabled else OFF,
                 "已保存密钥" if ds.SECRET.is_file() else "待录入密钥",
-                ds.allowance(),
-                ds.DAY_LIMIT,
+                ds.attempt_count(),
             ),
             fg="#07644c" if enabled else "#8c4a05",
         )
